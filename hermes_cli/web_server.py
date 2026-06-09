@@ -8986,6 +8986,33 @@ def mount_spa(application: FastAPI):
 
     application.mount("/assets", StaticFiles(directory=WEB_DIST / "assets"), name="assets")
 
+    # ── Agent Quality Dashboard — standalone HTML ───────────────────────────
+    # Placed BEFORE the SPA catch-all so it takes precedence over client-side
+    # routing.  The plugin manifest declares tab.path="/quality" so the SPA
+    # renders a nav tab; this route serves the actual HTML dashboard.
+    try:
+        _agent_quality_path = ""
+        for _base in (
+            get_hermes_home() / "plugins",
+            Path(__file__).parent.parent / "plugins",
+        ):
+            if _base.is_dir():
+                for _child in _base.iterdir():
+                    if _child.name == "agent-quality-dashboard":
+                        _p = _child / "dashboard" / "dist" / "index.html"
+                        if _p.exists():
+                            _agent_quality_path = str(_p)
+                            break
+                if _agent_quality_path:
+                    break
+    except Exception:
+        _agent_quality_path = ""
+
+    if _agent_quality_path:
+        @application.get("/quality")
+        async def quality_dashboard():
+            return FileResponse(_agent_quality_path, media_type="text/html")
+
     @application.get("/{full_path:path}")
     async def serve_spa(full_path: str, request: Request):
         prefix = _normalise_prefix(request.headers.get("x-forwarded-prefix"))

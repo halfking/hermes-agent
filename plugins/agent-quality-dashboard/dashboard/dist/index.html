@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent Quality Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card: #1a1d27;
+      --card-hover: #21253a;
+      --border: #2a2d3e;
+      --text: #e2e4ed;
+      --text-muted: #8b8fa8;
+      --accent: #7c6af7;
+      --accent2: #4ec9b0;
+      --excellent: #34d399;
+      --good: #60a5fa;
+      --fair: #fbbf24;
+      --poor: #f87171;
+      --font: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 13px;
+      padding: 24px;
+      min-height: 100vh;
+    }
+    h1 {
+      font-size: 18px;
+      font-weight: 600;
+      margin-bottom: 6px;
+      color: var(--text);
+      letter-spacing: -0.3px;
+    }
+    .subtitle {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 24px;
+    }
+    .grid { display: grid; gap: 16px; }
+    .grid-2 { grid-template-columns: 1fr 1fr; }
+    .grid-3 { grid-template-columns: 1fr 1fr 1fr; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+    }
+    .card-title {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      margin-bottom: 16px;
+    }
+    /* Radar chart */
+    .radar-wrap {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+    }
+    .radar-wrap canvas {
+      max-width: 280px;
+      max-height: 280px;
+    }
+    .score-big {
+      font-size: 48px;
+      font-weight: 700;
+      line-height: 1;
+      margin-bottom: 4px;
+    }
+    .score-label { font-size: 11px; color: var(--text-muted); }
+    .bucket-badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 20px;
+      font-size: 11px;
+      font-weight: 600;
+      margin-top: 8px;
+      text-transform: uppercase;
+    }
+    .bucket-excellent { background: #052e1640; color: var(--excellent); border: 1px solid #34d39940; }
+    .bucket-good      { background: #1e3a5f40; color: var(--good);      border: 1px solid #60a5fa40; }
+    .bucket-fair      { background: #451a0340; color: var(--fair);      border: 1px solid #fbbf2440; }
+    .bucket-poor     { background: #450a0a40; color: var(--poor);      border: 1px solid #f8717140; }
+    /* M1-M5 bars */
+    .dim-row { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+    .dim-label { width: 80px; font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
+    .dim-bar-wrap { flex: 1; height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; }
+    .dim-bar { height: 100%; border-radius: 3px; transition: width 0.6s cubic-bezier(.4,0,.2,1); }
+    .dim-val { width: 36px; text-align: right; font-size: 11px; font-weight: 600; }
+    /* Session list */
+    .session-list { display: flex; flex-direction: column; gap: 8px; max-height: 400px; overflow-y: auto; }
+    .session-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .session-item:hover { background: var(--card-hover); }
+    .session-item.active { border-color: var(--accent); background: var(--card-hover); }
+    .session-score { font-size: 18px; font-weight: 700; min-width: 44px; }
+    .session-info { flex: 1; min-width: 0; }
+    .session-title { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .session-meta { font-size: 10px; color: var(--text-muted); margin-top: 2px; }
+    .session-badge { font-size: 9px; padding: 2px 6px; border-radius: 10px; text-transform: uppercase; font-weight: 600; }
+    /* Memory stats */
+    .mem-stat { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); }
+    .mem-stat:last-child { border-bottom: none; }
+    .mem-stat-key { color: var(--text-muted); font-size: 12px; }
+    .mem-stat-val { font-weight: 600; font-size: 13px; }
+    /* Loading / error */
+    .loading { text-align: center; padding: 40px; color: var(--text-muted); }
+    .error-msg { color: var(--poor); padding: 16px; background: #450a0a40; border: 1px solid #f8717140; border-radius: 8px; }
+    /* Scrollbar */
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+    /* Responsive */
+    @media (max-width: 900px) {
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+      .radar-wrap { flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+
+<h1>🤖 Agent Quality Dashboard</h1>
+<div class="subtitle" id="env-label">Loading SessionDB...</div>
+
+<div class="grid grid-2" style="margin-bottom: 16px;">
+  <!-- Radar + overall score -->
+  <div class="card">
+    <div class="card-title">M1-M5 Quality Radar</div>
+    <div class="radar-wrap">
+      <canvas id="radarChart" width="260" height="260"></canvas>
+      <div>
+        <div class="score-big" id="totalScore">—</div>
+        <div class="score-label">Overall Score</div>
+        <span class="bucket-badge bucket-unknown" id="bucketBadge">—</span>
+      </div>
+    </div>
+  </div>
+  <!-- Dimension bars -->
+  <div class="card">
+    <div class="card-title">Dimension Breakdown</div>
+    <div id="dimBars">
+      <div class="dim-row">
+        <div class="dim-label">M1 响应质量</div>
+        <div class="dim-bar-wrap"><div class="dim-bar" id="barM1" style="width:0%"></div></div>
+        <div class="dim-val" id="valM1">—</div>
+      </div>
+      <div class="dim-row">
+        <div class="dim-label">M2 上下文理解</div>
+        <div class="dim-bar-wrap"><div class="dim-bar" id="barM2" style="width:0%"></div></div>
+        <div class="dim-val" id="valM2">—</div>
+      </div>
+      <div class="dim-row">
+        <div class="dim-label">M3 任务完成度</div>
+        <div class="dim-bar-wrap"><div class="dim-bar" id="barM3" style="width:0%"></div></div>
+        <div class="dim-val" id="valM3">—</div>
+      </div>
+      <div class="dim-row">
+        <div class="dim-label">M4 工具使用效率</div>
+        <div class="dim-bar-wrap"><div class="dim-bar" id="barM4" style="width:0%"></div></div>
+        <div class="dim-val" id="valM4">—</div>
+      </div>
+      <div class="dim-row">
+        <div class="dim-label">M5 用户体验</div>
+        <div class="dim-bar-wrap"><div class="dim-bar" id="barM5" style="width:0%"></div></div>
+        <div class="dim-val" id="valM5">—</div>
+      </div>
+    </div>
+    <div style="margin-top: 16px; display: flex; gap: 16px; flex-wrap: wrap;">
+      <div>
+        <div class="card-title" style="margin-bottom:4px">Turns</div>
+        <div id="statTurns" style="font-size: 20px; font-weight: 700;">—</div>
+      </div>
+      <div>
+        <div class="card-title" style="margin-bottom:4px">Tools</div>
+        <div id="statTools" style="font-size: 20px; font-weight: 700;">—</div>
+      </div>
+      <div>
+        <div class="card-title" style="margin-bottom:4px">Delegations</div>
+        <div id="statDelegations" style="font-size: 20px; font-weight: 700;">—</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="grid grid-3">
+  <!-- Recent sessions -->
+  <div class="card" style="grid-column: span 2;">
+    <div class="card-title">Recent Sessions</div>
+    <div class="session-list" id="sessionList">
+      <div class="loading">Loading...</div>
+    </div>
+  </div>
+  <!-- Memory stats -->
+  <div class="card">
+    <div class="card-title">Memory Operations</div>
+    <div id="memStats">
+      <div class="loading">Select a session</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const BUCKET_COLORS = {
+  excellent: '#34d399',
+  good: '#60a5fa',
+  fair: '#fbbf24',
+  poor: '#f87171',
+  unknown: '#8b8fa8',
+};
+const DIM_COLORS = ['#7c6af7','#4ec9b0','#60a5fa','#fbbf24','#f87171'];
+
+let radarChart = null;
+let currentSessionId = null;
+
+async function api(path) {
+  const base = '/api/plugins/agent-quality';
+  const r = await fetch(base + path);
+  if (!r.ok) throw new Error(`HTTP ${r.status}: ${await r.text()}`);
+  return r.json();
+}
+
+function bucketClass(bucket) {
+  return 'bucket-badge bucket-' + (bucket || 'unknown');
+}
+
+function renderScore(score) {
+  if (!score && score !== 0) return '—';
+  return score.toFixed(1);
+}
+
+function renderDimensionBar(dim, value, color) {
+  const pct = Math.min(100, Math.max(0, value)) + '%';
+  document.getElementById('bar' + dim).style.width = pct;
+  document.getElementById('bar' + dim).style.background = color;
+  document.getElementById('val' + dim).textContent = renderScore(value);
+}
+
+function renderRadar(m1_m5) {
+  const labels = ['M1\n响应质量', 'M2\n上下文理解', 'M3\n任务完成度', 'M4\n工具效率', 'M5\n用户体验'];
+  const data = [m1_m5.m1, m1_m5.m2, m1_m5.m3, m1_m5.m4, m1_m5.m5];
+  const color = BUCKET_COLORS[m1_m5.bucket] || BUCKET_COLORS.unknown;
+
+  if (radarChart) {
+    radarChart.data.datasets[0].data = data;
+    radarChart.data.datasets[0].borderColor = color;
+    radarChart.data.datasets[0].backgroundColor = color + '30';
+    radarChart.update('none');
+  } else {
+    const ctx = document.getElementById('radarChart').getContext('2d');
+    radarChart = new Chart(ctx, {
+      type: 'radar',
+      data: {
+        labels,
+        datasets: [{
+          label: 'M1-M5',
+          data,
+          borderColor: color,
+          backgroundColor: color + '30',
+          pointBackgroundColor: DIM_COLORS,
+          pointRadius: 4,
+          borderWidth: 2,
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: true,
+        scales: {
+          r: {
+            min: 0,
+            max: 100,
+            ticks: { stepSize: 25, color: '#8b8fa8', backdropColor: 'transparent', font: { size: 9 } },
+            grid: { color: '#2a2d3e' },
+            angleLines: { color: '#2a2d3e' },
+            pointLabels: { color: '#8b8fa8', font: { size: 9 } },
+          }
+        },
+        plugins: { legend: { display: false }, tooltip: { callbacks: { label: ctx => ` ${ctx.label.split('\n')[1]}: ${ctx.raw.toFixed(1)}` } } }
+      }
+    });
+  }
+}
+
+function renderSession(data) {
+  currentSessionId = data.session_id;
+  const m = data.m1_m5;
+
+  document.getElementById('totalScore').textContent = renderScore(m.total);
+  document.getElementById('totalScore').style.color = BUCKET_COLORS[m.bucket] || BUCKET_COLORS.unknown;
+  const badge = document.getElementById('bucketBadge');
+  badge.textContent = m.bucket || '—';
+  badge.className = bucketClass(m.bucket);
+
+  renderRadar(m);
+
+  for (const [dim, val, color] of [['M1',m.m1,DIM_COLORS[0]],['M2',m.m2,DIM_COLORS[1]],['M3',m.m3,DIM_COLORS[2]],['M4',m.m4,DIM_COLORS[3]],['M5',m.m5,DIM_COLORS[4]]]) {
+    renderDimensionBar(dim, val, color);
+  }
+
+  document.getElementById('statTurns').textContent = data.total_turns;
+  document.getElementById('statTools').textContent = data.total_tools;
+  document.getElementById('statDelegations').textContent = data.total_delegations;
+
+  loadMemoryStats(data.session_id);
+}
+
+function renderSessionList(sessions) {
+  const el = document.getElementById('sessionList');
+  if (!sessions.length) {
+    el.innerHTML = '<div class="loading">No sessions found</div>';
+    return;
+  }
+  el.innerHTML = sessions.map(s => `
+    <div class="session-item${s.session_id === currentSessionId ? ' active' : ''}"
+         onclick="loadSession('${s.session_id}')">
+      <div class="session-score" style="color:${BUCKET_COLORS[s.bucket]}">${renderScore(s.total_score)}</div>
+      <div class="session-info">
+        <div class="session-title">${esc(s.title || s.session_id)}</div>
+        <div class="session-meta">${s.total_turns} turns · ${s.started_at ? fmtDate(s.started_at) : ''}</div>
+      </div>
+      <span class="session-badge" style="background:${BUCKET_COLORS[s.bucket]}20;color:${BUCKET_COLORS[s.bucket]}">${s.bucket}</span>
+    </div>
+  `).join('');
+}
+
+function renderMemoryStats(stats) {
+  const el = document.getElementById('memStats');
+  if (!stats || !stats.total_ops) {
+    el.innerHTML = '<div class="loading">No memory operations</div>';
+    return;
+  }
+  el.innerHTML = Object.entries({
+    'Total Ops': stats.total_ops,
+    'Success': stats.success_count,
+    'Failures': stats.failure_count,
+    'Avg Latency': stats.avg_latency_ms ? stats.avg_latency_ms.toFixed(1) + ' ms' : '—',
+    'Providers': stats.provider_count,
+    'Operations': stats.operation_count,
+  }).map(([k,v]) => `<div class="mem-stat"><span class="mem-stat-key">${k}</span><span class="mem-stat-val">${v}</span></div>`).join('');
+}
+
+async function loadSessions() {
+  try {
+    const sessions = await api('/sessions?limit=30&days=30');
+    renderSessionList(sessions);
+    if (sessions.length && !currentSessionId) {
+      await loadSession(sessions[0].session_id);
+    }
+  } catch(e) {
+    document.getElementById('sessionList').innerHTML = `<div class="error-msg">${e.message}</div>`;
+  }
+}
+
+async function loadSession(sessionId) {
+  try {
+    const data = await api('/sessions/' + encodeURIComponent(sessionId));
+    renderSession(data);
+    // Update active state in list
+    document.querySelectorAll('.session-item').forEach(el => {
+      el.classList.toggle('active', el.getAttribute('onclick')?.includes(sessionId));
+    });
+  } catch(e) {
+    console.error('loadSession error:', e);
+  }
+}
+
+async function loadMemoryStats(sessionId) {
+  try {
+    const stats = await api('/memory-stats?session_id=' + encodeURIComponent(sessionId));
+    renderMemoryStats(stats);
+  } catch(e) {
+    renderMemoryStats({});
+  }
+}
+
+function esc(s) { return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function fmtDate(v) {
+  if (!v) return '';
+  try { return new Date(v).toLocaleDateString('zh-CN', {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}); }
+  catch { return v; }
+}
+
+// Init
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('env-label').textContent = 'Hermes Quality v1.0.0 — ' + new Date().toLocaleDateString('zh-CN');
+  loadSessions();
+});
+</script>
+</body>
+</html>

@@ -1133,8 +1133,18 @@ def init_agent(
 
             if _mem_provider_name and _mem_provider_name.strip():
                 from agent.memory_manager import MemoryManager as _MemoryManager
+                from agent.memory_audit import MemoryAuditLogger as _MemoryAuditLogger
                 from plugins.memory import load_memory_provider as _load_mem
-                agent._memory_manager = _MemoryManager()
+
+                # Wire up MemoryAuditLogger if SessionDB is available
+                _audit_logger = None
+                if agent._session_db is not None:
+                    try:
+                        _audit_logger = _MemoryAuditLogger(session_db=agent._session_db)
+                    except Exception as _e:
+                        logger.warning("Failed to create MemoryAuditLogger: %s", _e)
+
+                agent._memory_manager = _MemoryManager(audit_logger=_audit_logger)
                 _mp = _load_mem(_mem_provider_name)
                 if _mp and _mp.is_available():
                     agent._memory_manager.add_provider(_mp)

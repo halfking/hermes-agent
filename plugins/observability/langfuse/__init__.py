@@ -992,6 +992,218 @@ def on_post_tool_call(*, tool_name: str = "", args: Any = None, result: Any = No
     )
 
 
+# ------------------------------------------------------------------------------------------------
+# Memory observability hooks
+# ------------------------------------------------------------------------------------------------
+
+def on_pre_memory_call(
+    *,
+    action: str = "",
+    target: str = "",
+    args: Any = None,
+    task_id: str = "",
+    session_id: str = "",
+    tool_call_id: str = "",
+    **_: Any,
+) -> None:
+    """Trace memory read/write operations before they execute.
+
+    Kwargs:
+        action: "read", "add", "replace", or "remove"
+        target: "memory" or "user"
+        args: tool arguments (content, old_text, new_content, etc.)
+        task_id, session_id, tool_call_id: standard tracing context
+    """
+    client = _get_langfuse()
+    if client is None:
+        return
+
+    # Determine if this is a read or write operation
+    is_read = action == "read"
+    is_write = action in {"add", "replace", "remove"}
+
+    if not is_read and not is_write:
+        return
+
+    task_key = _trace_key(task_id, session_id)
+
+    with _STATE_LOCK:
+        state = _TRACE_STATE.get(task_key)
+        if state is None:
+            return
+
+        # Determine the operation name and metadata
+        if is_read:
+            operation_name = f"Memory read ({target})"
+            operation_type = "memory_read"
+        else:
+            operation_name = f"Memory {action} ({target})"
+            operation_type = "memory_write"
+
+        # Build input from args
+        input_value: Dict[str, Any] = {
+            "action": action,
+            "target": target,
+        }
+        if is_read:
+            # For read, include query if present
+            if args and isinstance(args, dict):
+                query = args.get("query", "")
+                if query:
+                    input_value["query"] = _truncate_text(str(query), 500)
+        elif is_write:
+            # For write, include relevant args
+            if args and isinstance(args, dict):
+                content = args.get("content", "")
+                if content:
+                    input_value["content_preview"] = _truncate_text(str(content), 500)
+                old_text = args.get("old_text", "")
+                if old_text:
+                    input_value["old_text_preview"] = _truncate_text(str(old_text), 200)
+                new_content = args.get("new_content", "")
+                if new_content:
+                    input_value["new_content_preview"] = _truncate_text(str(new_content), 500)
+
+        metadata = {
+            "operation_type": operation_type,
+            "tool_name": "memory",
+            "tool_call_id": tool_call_id,
+            "action": action,
+            "target": target,
+        }
+
+        try:
+            observation = state.root_span.start_observation(
+                name=operation_name,
+                as_type=operation_type,
+                input=input_value,
+                metadata=metadata,
+            )
+            if tool_call_id:
+                state.tools[tool_call_id] = observation
+            else:
+                state.pending_tools_by_name.setdefault("memory", []).append(observation)
+        except Exception as exc:  # pragma: no cover - fail-open
+            _debug(f"pre_memory_call failed: {exc}")
+
+
+def on_post_memory_call(
+    *,
+    action: str = "",
+    target: str = "",
+    args: Any = None,
+    result: str = "",
+    task_id: str = "",
+    session_id: str = "",
+    tool_call_id: str = "",
+    duration_ms: int = 0,
+    **_: Any,
+) -> None:
+    """Trace memory read/write operations after they complete.
+
+    Kwargs:
+        action: "read", "add", "replace", or "remove"
+        target: "memory" or "user"
+        args: tool arguments
+        result: JSON result string from memory tool
+        task_id, session_id, tool_call_id: standard tracing context
+        duration_ms: execution duration in milliseconds
+    """
+    client = _get_langfuse()
+    if client is None:
+        return
+
+    task_key = _trace_key(task_id, session_id)
+
+    # Get the observation
+    observation = None
+    with _STATE_LOCK:
+        state = _TRACE_STATE.get(task_key)
+        if state is None:
+            return
+
+        if tool_call_id:
+            observation = state.tools.pop(tool_call_id, None)
+        if observation is None:
+            queue = state.pending_tools_by_name.get("memory")
+            if queue:
+                observation = queue.pop(0)
+                if not queue:
+                    state.pending_tools_by_name.pop("memory", None)
+
+    if observation is None:
+        return
+
+    # Parse result
+    try:
+        result_data = json.loads(result) if isinstance(result, str) else result
+    except (json.JSONDecodeError, TypeError):
+        result_data = {"raw": str(result)[:500] if result else ""}
+
+    # Determine operation outcome
+    is_read = action == "read"
+    is_write = action in {"add", "replace", "remove"}
+
+    if is_read:
+        # For read, include the retrieved entries
+        output: Dict[str, Any] = {
+            "action": action,
+            "target": target,
+        }
+        if isinstance(result_data, dict):
+            if result_data.get("success"):
+                entries = result_data.get("entries", [])
+                if entries:
+                    output["entries_count"] = len(entries)
+                    output["entries_preview"] = [
+                        _truncate_text(str(e), 300) for e in entries[:5]
+                    ]
+                elif result_data.get("memory_entries") or result_data.get("user_entries"):
+                    # Alternative key names for read results
+                    mem_entries = result_data.get("memory_entries", [])
+                    user_entries = result_data.get("user_entries", [])
+                    total_entries = len(mem_entries) + len(user_entries)
+                    output["entries_count"] = total_entries
+                    output["entries_preview"] = [
+                        _truncate_text(str(e), 300)
+                        for e in (mem_entries + user_entries)[:5]
+                    ]
+            else:
+                output["error"] = result_data.get("error", "Unknown error")
+        output["success"] = result_data.get("success", False) if isinstance(result_data, dict) else True
+    else:
+        # For write, include the outcome
+        output = {
+            "action": action,
+            "target": target,
+            "success": result_data.get("success", False) if isinstance(result_data, dict) else True,
+        }
+        if isinstance(result_data, dict):
+            if result_data.get("error"):
+                output["error"] = result_data.get("error")
+            if result_data.get("usage"):
+                output["usage"] = result_data.get("usage")
+
+    # Build metadata
+    metadata: Dict[str, Any] = {
+        "operation_type": "memory_read" if is_read else "memory_write",
+        "tool_name": "memory",
+        "tool_call_id": tool_call_id,
+        "action": action,
+        "target": target,
+    }
+    if duration_ms:
+        metadata["duration_ms"] = duration_ms
+
+    _end_observation(
+        observation,
+        output=output,
+        metadata=metadata,
+    )
+
+    _debug(f"memory {action} {target} completed (duration_ms={duration_ms})")
+
+
 def register(ctx) -> None:
     # Register for both hook name variants so the plugin works across
     # Hermes versions.  pre_api_request / post_api_request fire per API
@@ -1002,3 +1214,6 @@ def register(ctx) -> None:
     ctx.register_hook("post_llm_call", on_post_llm_call)
     ctx.register_hook("pre_tool_call", on_pre_tool_call)
     ctx.register_hook("post_tool_call", on_post_tool_call)
+    # Memory observability hooks for read/write tracing
+    ctx.register_hook("pre_memory_call", on_pre_memory_call)
+    ctx.register_hook("post_memory_call", on_post_memory_call)

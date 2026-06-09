@@ -9,11 +9,22 @@ Inspired by Claude Code's /insights command, adapted for Hermes Agent's
 multi-platform architecture with additional cost estimation and platform
 breakdown capabilities.
 
+M1-M5 Five-Dimensional Scoring:
+- M1: Response Quality (响应质量) — Response accuracy, coherence, helpfulness
+- M2: Context Understanding (上下文理解) — Relevance to user context and history
+- M3: Task Completion (任务完成度) — Ability to complete user tasks effectively
+- M4: Tool Usage Efficiency (工具使用效率) — Effective and appropriate tool usage
+- M5: User Experience (用户体验) — Overall satisfaction and ease of interaction
+
 Usage:
     from agent.insights import InsightsEngine
     engine = InsightsEngine(db)
     report = engine.generate(days=30)
     print(engine.format_terminal(report))
+
+    # M1-M5 scoring
+    scores = engine.compute_m1_m5_scores(session_id="xxx")
+    print(engine.format_m1_m5_scores(scores))
 """
 
 import json
@@ -917,5 +928,544 @@ class InsightsEngine:
                 lines.append(f"**Active days:** {act['active_days']}", )
             if act.get("max_streak", 0) > 1:
                 lines.append(f"**Best streak:** {act['max_streak']} consecutive days")
+
+        return "\n".join(lines)
+
+    # =========================================================================
+    # M1-M5 Five-Dimensional Scoring
+    # =========================================================================
+
+    # M1-M5 score weights for composite calculation
+    M1_M5_WEIGHTS = {
+        "m1": 0.25,  # Response Quality
+        "m2": 0.20,  # Context Understanding
+        "m3": 0.25,  # Task Completion
+        "m4": 0.15,  # Tool Usage Efficiency
+        "m5": 0.15,  # User Experience
+    }
+
+    # Score thresholds for quality levels
+    SCORE_THRESHOLDS = {
+        "excellent": 85,
+        "good": 70,
+        "fair": 50,
+        "needs_improvement": 0,
+    }
+
+    def compute_m1_m5_scores(
+        self,
+        session_id: str = None,
+        user_id: str = None,
+        cutoff: float = None,
+        days: int = 30,
+    ) -> Dict[str, Any]:
+        """Compute M1-M5 five-dimensional scores for sessions.
+
+        M1-M5 Dimensions:
+        - M1 (Response Quality): Based on response coherence, accuracy, and helpfulness
+        - M2 (Context Understanding): Based on relevance to user history and context
+        - M3 (Task Completion): Based on successful task completion metrics
+        - M4 (Tool Usage Efficiency): Based on tool usage patterns and effectiveness
+        - M5 (User Experience): Based on user satisfaction indicators
+
+        Args:
+            session_id: Compute scores for a specific session
+            user_id: Compute scores for all sessions of a user
+            cutoff: Only include data after this timestamp
+            days: Number of days to look back (used if cutoff is None)
+
+        Returns:
+            Dict with M1-M5 scores, composite score, and quality level.
+        """
+        if cutoff is None:
+            cutoff = time.time() - (days * 86400)
+
+        # Get sessions for scoring
+        if session_id:
+            sessions = self._get_sessions(cutoff, source=None)
+            sessions = [s for s in sessions if s["id"] == session_id]
+        elif user_id:
+            sessions = self._get_sessions(cutoff, source=None)
+            sessions = [s for s in sessions if s.get("user_id") == user_id]
+        else:
+            sessions = self._get_sessions(cutoff, source=None)
+
+        if not sessions:
+            return {
+                "empty": True,
+                "session_id": session_id,
+                "user_id": user_id,
+                "m1": None,
+                "m2": None,
+                "m3": None,
+                "m4": None,
+                "m5": None,
+                "composite_score": None,
+                "quality_level": None,
+                "total_sessions": 0,
+            }
+
+        # Compute individual dimension scores
+        m1_scores = self._compute_m1_response_quality(sessions)
+        m2_scores = self._compute_m2_context_understanding(sessions)
+        m3_scores = self._compute_m3_task_completion(sessions)
+        m4_scores = self._compute_m4_tool_efficiency(sessions)
+        m5_scores = self._compute_m5_user_experience(sessions)
+
+        # Compute composite score
+        composite = self._compute_composite_score(
+            m1_scores["avg"], m2_scores["avg"], m3_scores["avg"],
+            m4_scores["avg"], m5_scores["avg"]
+        )
+
+        # Determine quality level
+        quality_level = self._get_quality_level(composite)
+
+        return {
+            "empty": False,
+            "session_id": session_id,
+            "user_id": user_id,
+            "m1": {
+                "score": round(m1_scores["avg"], 2),
+                "level": self._get_quality_level(m1_scores["avg"]),
+                "factors": m1_scores.get("factors", {}),
+            },
+            "m2": {
+                "score": round(m2_scores["avg"], 2),
+                "level": self._get_quality_level(m2_scores["avg"]),
+                "factors": m2_scores.get("factors", {}),
+            },
+            "m3": {
+                "score": round(m3_scores["avg"], 2),
+                "level": self._get_quality_level(m3_scores["avg"]),
+                "factors": m3_scores.get("factors", {}),
+            },
+            "m4": {
+                "score": round(m4_scores["avg"], 2),
+                "level": self._get_quality_level(m4_scores["avg"]),
+                "factors": m4_scores.get("factors", {}),
+            },
+            "m5": {
+                "score": round(m5_scores["avg"], 2),
+                "level": self._get_quality_level(m5_scores["avg"]),
+                "factors": m5_scores.get("factors", {}),
+            },
+            "composite_score": round(composite, 2),
+            "quality_level": quality_level,
+            "total_sessions": len(sessions),
+            "weights": self.M1_M5_WEIGHTS,
+        }
+
+    def _compute_m1_response_quality(self, sessions: List[Dict]) -> Dict[str, Any]:
+        """Compute M1 Response Quality score.
+
+        Factors:
+        - Response coherence (message length variance)
+        - Token efficiency (output tokens per response)
+        - Reasoning presence (when appropriate)
+        """
+        factors = {"coherence": 0, "efficiency": 0, "reasoning": 0}
+
+        if not sessions:
+            return {"avg": 0, "factors": factors}
+
+        total_score = 0.0
+        count = 0
+
+        for session in sessions:
+            output_tokens = session.get("output_tokens") or 0
+            message_count = session.get("message_count") or 0
+
+            # Coherence: reasonable output length per message
+            if message_count > 0:
+                avg_output = output_tokens / message_count
+                if 50 <= avg_output <= 2000:
+                    factors["coherence"] += 80
+                elif avg_output < 50:
+                    factors["coherence"] += 50
+                else:
+                    factors["coherence"] += 70
+
+            # Efficiency: good token usage
+            if output_tokens > 0:
+                if 100 <= output_tokens <= 50000:
+                    factors["efficiency"] += 85
+                else:
+                    factors["efficiency"] += 65
+
+            # Reasoning presence indicator (based on reasoning_tokens)
+            reasoning_tokens = session.get("reasoning_tokens") or 0
+            if reasoning_tokens > 0:
+                factors["reasoning"] += 75
+            else:
+                factors["reasoning"] += 60
+
+            # Session-level score (average of factors)
+            session_score = (factors["coherence"] + factors["efficiency"] + factors["reasoning"]) / 3
+            total_score += session_score
+            count += 1
+
+        avg = total_score / count if count > 0 else 0
+        return {"avg": avg, "factors": factors}
+
+    def _compute_m2_context_understanding(self, sessions: List[Dict]) -> Dict[str, Any]:
+        """Compute M2 Context Understanding score.
+
+        Factors:
+        - Session continuity (parent_session_id relationships)
+        - Message relevance (message count as proxy)
+        - Multi-turn depth
+        """
+        factors = {"continuity": 0, "relevance": 0, "depth": 0}
+
+        if not sessions:
+            return {"avg": 0, "factors": factors}
+
+        total_score = 0.0
+        count = 0
+
+        for session in sessions:
+            message_count = session.get("message_count") or 0
+            has_parent = session.get("parent_session_id") is not None
+
+            # Continuity: sessions with history show better context retention
+            if has_parent:
+                factors["continuity"] += 85
+            else:
+                factors["continuity"] += 70
+
+            # Relevance: sufficient message exchange indicates engagement
+            if message_count >= 5:
+                factors["relevance"] += 85
+            elif message_count >= 2:
+                factors["relevance"] += 70
+            else:
+                factors["relevance"] += 50
+
+            # Depth: more messages often means deeper context understanding
+            if message_count >= 10:
+                factors["depth"] += 85
+            elif message_count >= 5:
+                factors["depth"] += 75
+            else:
+                factors["depth"] += 60
+
+            session_score = (factors["continuity"] + factors["relevance"] + factors["depth"]) / 3
+            total_score += session_score
+            count += 1
+
+        avg = total_score / count if count > 0 else 0
+        return {"avg": avg, "factors": factors}
+
+    def _compute_m3_task_completion(self, sessions: List[Dict]) -> Dict[str, Any]:
+        """Compute M3 Task Completion score.
+
+        Factors:
+        - Session completion rate
+        - Tool call effectiveness (tool_call_count > 0 indicates active problem-solving)
+        - End reason analysis
+        """
+        factors = {"completion": 0, "effectiveness": 0, "resolution": 0}
+
+        if not sessions:
+            return {"avg": 0, "factors": factors}
+
+        total_score = 0.0
+        count = 0
+
+        for session in sessions:
+            tool_call_count = session.get("tool_call_count") or 0
+            ended_at = session.get("ended_at")
+            end_reason = session.get("end_reason")
+
+            # Completion: session was properly ended
+            if ended_at:
+                factors["completion"] += 85
+            else:
+                factors["completion"] += 50
+
+            # Effectiveness: tool usage indicates active task engagement
+            if tool_call_count >= 5:
+                factors["effectiveness"] += 85
+            elif tool_call_count >= 1:
+                factors["effectiveness"] += 75
+            else:
+                factors["effectiveness"] += 60
+
+            # Resolution: analyze end reason
+            if end_reason in ("user_exit", "completed", "done"):
+                factors["resolution"] += 90
+            elif end_reason in ("timeout", "max_iterations"):
+                factors["resolution"] += 60
+            elif end_reason in ("error", "failed"):
+                factors["resolution"] += 40
+            else:
+                factors["resolution"] += 70
+
+            session_score = (factors["completion"] + factors["effectiveness"] + factors["resolution"]) / 3
+            total_score += session_score
+            count += 1
+
+        avg = total_score / count if count > 0 else 0
+        return {"avg": avg, "factors": factors}
+
+    def _compute_m4_tool_efficiency(self, sessions: List[Dict]) -> Dict[str, Any]:
+        """Compute M4 Tool Usage Efficiency score.
+
+        Factors:
+        - Tool call density (tool calls per message)
+        - Tool variety (diversity of tools used)
+        - Success rate proxy
+        """
+        factors = {"density": 0, "variety": 0, "success_rate": 0}
+
+        if not sessions:
+            return {"avg": 0, "factors": factors}
+
+        # Get tool usage data for scoring
+        cutoff = min(s.get("started_at", 0) for s in sessions) if sessions else 0
+        tool_usage = self._get_tool_usage(cutoff) if sessions else []
+        tool_counts = {t["tool_name"]: t["count"] for t in tool_usage}
+
+        total_score = 0.0
+        count = 0
+
+        for session in sessions:
+            tool_call_count = session.get("tool_call_count") or 0
+            message_count = session.get("message_count") or 1
+
+            # Density: ratio of tool calls to messages
+            density = tool_call_count / message_count if message_count > 0 else 0
+            if 0.1 <= density <= 0.5:
+                factors["density"] += 85
+            elif density > 0.5:
+                factors["density"] += 70
+            else:
+                factors["density"] += 60
+
+            # Variety: number of different tool types used
+            session_tools = [t for t in tool_usage if tool_counts.get(t["tool_name"], 0) > 0]
+            tool_variety = len(session_tools)
+            if tool_variety >= 5:
+                factors["variety"] += 85
+            elif tool_variety >= 3:
+                factors["variety"] += 75
+            elif tool_variety >= 1:
+                factors["variety"] += 65
+            else:
+                factors["variety"] += 50
+
+            # Success rate proxy: tool calls present suggest problem-solving activity
+            if tool_call_count > 0:
+                factors["success_rate"] += 80
+            else:
+                factors["success_rate"] += 50
+
+            session_score = (factors["density"] + factors["variety"] + factors["success_rate"]) / 3
+            total_score += session_score
+            count += 1
+
+        avg = total_score / count if count > 0 else 0
+        return {"avg": avg, "factors": factors}
+
+    def _compute_m5_user_experience(self, sessions: List[Dict]) -> Dict[str, Any]:
+        """Compute M5 User Experience score.
+
+        Factors:
+        - Session duration (longer engaged sessions often indicate satisfaction)
+        - Return rate (multiple sessions per user)
+        - Communication efficiency
+        """
+        factors = {"engagement": 0, "retention": 0, "efficiency": 0}
+
+        if not sessions:
+            return {"avg": 0, "factors": factors}
+
+        # Group sessions by user for retention scoring
+        user_sessions: Dict[str, List[Dict]] = defaultdict(list)
+        for session in sessions:
+            user_id = session.get("user_id") or "anonymous"
+            user_sessions[user_id].append(session)
+
+        total_score = 0.0
+        count = 0
+
+        for session in sessions:
+            started_at = session.get("started_at") or 0
+            ended_at = session.get("ended_at") or started_at
+            duration = ended_at - started_at if ended_at > started_at else 0
+            message_count = session.get("message_count") or 0
+            user_id = session.get("user_id") or "anonymous"
+
+            # Engagement: reasonable session duration (30s to 2h)
+            if 30 <= duration <= 7200:
+                factors["engagement"] += 85
+            elif duration > 7200:
+                factors["engagement"] += 75
+            else:
+                factors["engagement"] += 60
+
+            # Retention: user has multiple sessions
+            user_session_count = len(user_sessions.get(user_id, []))
+            if user_session_count >= 3:
+                factors["retention"] += 85
+            elif user_session_count >= 2:
+                factors["retention"] += 75
+            else:
+                factors["retention"] += 65
+
+            # Efficiency: good user-assistant message ratio
+            if message_count >= 5:
+                factors["efficiency"] += 80
+            elif message_count >= 2:
+                factors["efficiency"] += 70
+            else:
+                factors["efficiency"] += 60
+
+            session_score = (factors["engagement"] + factors["retention"] + factors["efficiency"]) / 3
+            total_score += session_score
+            count += 1
+
+        avg = total_score / count if count > 0 else 0
+        return {"avg": avg, "factors": factors}
+
+    def _compute_composite_score(
+        self,
+        m1: float,
+        m2: float,
+        m3: float,
+        m4: float,
+        m5: float,
+    ) -> float:
+        """Compute weighted composite score from M1-M5 dimensions.
+
+        Uses predefined weights from M1_M5_WEIGHTS.
+        """
+        weights = self.M1_M5_WEIGHTS
+        composite = (
+            m1 * weights["m1"] +
+            m2 * weights["m2"] +
+            m3 * weights["m3"] +
+            m4 * weights["m4"] +
+            m5 * weights["m5"]
+        )
+        return composite
+
+    def _get_quality_level(self, score: float) -> str:
+        """Get quality level label based on score.
+
+        Args:
+            score: Numeric score (0-100)
+
+        Returns:
+            Quality level string: 'excellent', 'good', 'fair', or 'needs_improvement'
+        """
+        if score is None or score < 0:
+            return "unknown"
+        if score >= self.SCORE_THRESHOLDS["excellent"]:
+            return "excellent"
+        elif score >= self.SCORE_THRESHOLDS["good"]:
+            return "good"
+        elif score >= self.SCORE_THRESHOLDS["fair"]:
+            return "fair"
+        else:
+            return "needs_improvement"
+
+    def format_m1_m5_scores(self, scores: Dict) -> str:
+        """Format M1-M5 scores for terminal display.
+
+        Args:
+            scores: Dict from compute_m1_m5_scores()
+
+        Returns:
+            Formatted string for display.
+        """
+        if scores.get("empty"):
+            return "  No session data available for scoring."
+
+        lines = []
+        lines.append("")
+        lines.append("  ╔══════════════════════════════════════════════════════════╗")
+        lines.append("  ║              📊 M1-M5 Five-Dimensional Scores           ║")
+        lines.append("  ╚══════════════════════════════════════════════════════════╝")
+        lines.append("")
+
+        # Quality level indicator
+        level = scores.get("quality_level", "unknown")
+        level_emoji = {
+            "excellent": "🌟",
+            "good": "✅",
+            "fair": "⚠️",
+            "needs_improvement": "❌",
+            "unknown": "❓",
+        }.get(level, "❓")
+        lines.append(f"  Overall Quality: {level_emoji} {level.upper()}")
+        lines.append(f"  Composite Score: {scores.get('composite_score', 'N/A')}/100")
+        lines.append("")
+
+        # Individual dimensions
+        dimensions = [
+            ("m1", "M1 Response Quality", "Response accuracy and coherence"),
+            ("m2", "M2 Context Understanding", "Relevance to user context"),
+            ("m3", "M3 Task Completion", "Task completion effectiveness"),
+            ("m4", "M4 Tool Efficiency", "Effective tool usage"),
+            ("m5", "M5 User Experience", "Overall user satisfaction"),
+        ]
+
+        for dim_id, dim_name, dim_desc in dimensions:
+            dim_data = scores.get(dim_id, {})
+            score = dim_data.get("score", "N/A")
+            level = dim_data.get("level", "unknown")
+            weight = scores.get("weights", {}).get(dim_id, 0) * 100
+
+            bar = "█" * max(1, int(score / 5)) if isinstance(score, (int, float)) else "?"
+            lines.append(f"  {dim_name} ({dim_desc})")
+            lines.append(f"  {bar:<20} {score}/100 (weight: {weight:.0f}%, level: {level})")
+            lines.append("")
+
+        # Session count
+        total = scores.get("total_sessions", 0)
+        lines.append(f"  Sessions analyzed: {total}")
+
+        return "\n".join(lines)
+
+    def format_m1_m5_gateway(self, scores: Dict) -> str:
+        """Format M1-M5 scores for gateway/messaging (shorter).
+
+        Args:
+            scores: Dict from compute_m1_m5_scores()
+
+        Returns:
+            Formatted string for messaging platforms.
+        """
+        if scores.get("empty"):
+            return "No session data available for M1-M5 scoring."
+
+        lines = []
+        lines.append("📊 **M1-M5 Five-Dimensional Scores**\n")
+
+        level = scores.get("quality_level", "unknown")
+        level_emoji = {
+            "excellent": "🌟",
+            "good": "✅",
+            "fair": "⚠️",
+            "needs_improvement": "❌",
+            "unknown": "❓",
+        }.get(level, "❓")
+
+        composite = scores.get("composite_score", "N/A")
+        lines.append(f"**Overall:** {level_emoji} {level.upper()} ({composite}/100)\n")
+
+        # Compact format for each dimension
+        dims = []
+        for dim_id in ["m1", "m2", "m3", "m4", "m5"]:
+            dim_data = scores.get(dim_id, {})
+            score = dim_data.get("score", "N/A")
+            if isinstance(score, (int, float)):
+                dims.append(f"{dim_id.upper()}: {score:.0f}")
+            else:
+                dims.append(f"{dim_id.upper()}: {score}")
+
+        lines.append("Dimensions: " + " | ".join(dims))
 
         return "\n".join(lines)

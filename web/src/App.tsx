@@ -268,6 +268,28 @@ function partitionSidebarNav(
   return { coreItems, pluginItems };
 }
 
+/** Renders the standalone Quality Dashboard HTML at /quality in an iframe. */
+function QualityDashboardPage() {
+  const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+  return (
+    <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
+      <iframe
+        key="quality-dashboard"
+        src={`${base}/quality`}
+        style={{
+          flex: 1,
+          border: "none",
+          width: "100%",
+          background: "#0f1117",
+        }}
+        title="Agent Quality Dashboard"
+        loading="lazy"
+      />
+    </div>
+  );
+}
+
+
 function buildRoutes(
   builtinRoutes: Record<string, ComponentType>,
   manifests: PluginManifest[],
@@ -310,11 +332,20 @@ function buildRoutes(
     if (m.tab.hidden) continue;
     if (m.tab.path === "/plugins") continue;
     if (builtinRoutes[m.tab.path]) continue;
-    routes.push({
-      key: `plugin:${m.name}`,
-      path: m.tab.path,
-      element: <PluginPage name={m.name} />,
-    });
+    // agent-quality uses a standalone HTML page served at /quality
+    if (m.name === "agent-quality") {
+      routes.push({
+        key: `plugin:${m.name}`,
+        path: m.tab.path,
+        element: <QualityDashboardPage />,
+      });
+    } else {
+      routes.push({
+        key: `plugin:${m.name}`,
+        path: m.tab.path,
+        element: <PluginPage name={m.name} />,
+      });
+    }
   }
 
   for (const m of manifests) {

@@ -167,6 +167,28 @@ VALID_HOOKS: Set[str] = {
     #   choice: "once" | "session" | "always" | "deny" | "timeout"
     "pre_approval_request",
     "post_approval_response",
+    # Memory observability hooks. Fired for built-in memory tool operations.
+    # These provide richer context than generic pre/post_tool_call hooks.
+    #
+    # Kwargs for pre_memory_call:
+    #   action: str      - "read", "add", "replace", "remove"
+    #   target: str      - "memory" or "user"
+    #   args: dict       - tool arguments (content, old_text, new_content, etc.)
+    #   task_id: str
+    #   session_id: str
+    #   tool_call_id: str
+    #
+    # Kwargs for post_memory_call:
+    #   action: str      - "read", "add", "replace", "remove"
+    #   target: str      - "memory" or "user"
+    #   args: dict       - tool arguments
+    #   result: str      - JSON result string from memory tool
+    #   task_id: str
+    #   session_id: str
+    #   tool_call_id: str
+    #   duration_ms: int
+    "pre_memory_call",
+    "post_memory_call",
 }
 
 ENTRY_POINTS_GROUP = "hermes_agent.plugins"

@@ -1,0 +1,14 @@
+{
+  "name": "agent-quality",
+  "label": "Quality",
+  "description": "Agent quality scores: M1-M5 radar chart, session history, and quality trends",
+  "icon": "ChartBar",
+  "version": "1.0.0",
+  "tab": {
+    "path": "/quality",
+    "position": "after:skills"
+  },
+  "slots": [],
+  "entry": "dist/index.html",
+  "api": "plugin_api.py"
+}
